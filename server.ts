@@ -5,7 +5,13 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { ExecutionDeskEngine } from './server/engine';
-import type { MarketKind, SanitizedBotConfig } from './server/types';
+import type {
+  BacktestRequest,
+  ForceEntryRequest,
+  HyperoptRequest,
+  MarketKind,
+  SanitizedBotConfig,
+} from './server/types';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
@@ -161,6 +167,183 @@ async function bootstrap() {
   app.post('/api/control/scan', (_req, res) => {
     const result = engine.triggerScan();
     res.status(202).json({ accepted: true, ...result });
+  });
+
+  // Freqtrade-inspired Force-Entry, Protections/Locks, Backtest & Hyperopt endpoints
+  app.post('/api/control/force-entry', (req, res) => {
+    const body = req.body as Partial<ForceEntryRequest> | undefined;
+    const symbol = String(body?.symbol ?? '').trim();
+    const market = body?.market;
+    const side = body?.side;
+    const stake = Number(body?.stake_usdt);
+
+    if (
+      !symbol ||
+      (market !== 'spot' && market !== 'futures') ||
+      (side !== 'long' && side !== 'short') ||
+      !Number.isFinite(stake) ||
+      stake <= 0
+    ) {
+      return res.status(400).json({
+        error: {
+          code: 'INVALID_BODY',
+          message: 'symbol, market (spot|futures), side (long|short), and positive stake_usdt are required',
+        },
+      });
+    }
+
+    const result = engine.forceEntry({
+      symbol,
+      market,
+      side,
+      stake_usdt: stake,
+      order_type: body?.order_type === 'limit' ? 'limit' : 'market',
+      limit_price: body?.limit_price !== undefined ? Number(body.limit_price) : undefined,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'NOT_FOUND'
+          ? 404
+          : result.code === 'PAIR_LOCKED' || result.code === 'RISK_CAP_EXCEEDED'
+            ? 409
+            : 400;
+      return res.status(status).json({
+        error: { code: result.code, message: result.message },
+      });
+    }
+    res.status(201).json({ accepted: true, ...result });
+  });
+
+  app.get('/api/protections', (_req, res) => {
+    res.json(engine.getProtections());
+  });
+
+  app.post('/api/protections/lock', (req, res) => {
+    const symbol = String(req.body?.symbol ?? '').trim();
+    const marketRaw = String(req.body?.market ?? '*').trim().toLowerCase();
+    const sideRaw = String(req.body?.side ?? '*').trim().toLowerCase();
+    const durationMins = Number(req.body?.duration_mins ?? 30);
+    const reason = req.body?.reason ? String(req.body.reason) : undefined;
+
+    if (
+      !symbol ||
+      (marketRaw !== 'spot' && marketRaw !== 'futures' && marketRaw !== '*') ||
+      (sideRaw !== 'long' && sideRaw !== 'short' && sideRaw !== '*') ||
+      !Number.isFinite(durationMins) ||
+      durationMins < 1
+    ) {
+      return res.status(400).json({
+        error: {
+          code: 'INVALID_LOCK',
+          message: 'Valid symbol, market, side, and duration_mins (>= 1) are required',
+        },
+      });
+    }
+
+    const lock = engine.lockPair({
+      symbol,
+      market: marketRaw as MarketKind | '*',
+      side: sideRaw as 'long' | 'short' | '*',
+      duration_mins: durationMins,
+      reason,
+    });
+    res.status(201).json({ lock, protections: engine.getProtections() });
+  });
+
+  app.delete('/api/protections/lock/:id', (req, res) => {
+    const id = String(req.params.id ?? '').trim();
+    const result = engine.unlockPair(id);
+    if (!result.removed) {
+      return res.status(404).json({
+        error: { code: 'NOT_FOUND', message: `Pair lock '${id}' not found` },
+      });
+    }
+    res.json({ removed: true, protections: engine.getProtections() });
+  });
+
+  app.post('/api/backtest', (req, res) => {
+    const body = req.body as Partial<BacktestRequest> | undefined;
+    const symbol = String(body?.symbol ?? '').trim();
+    const market = body?.market;
+    const strategy = body?.strategy;
+    if (
+      !symbol ||
+      (market !== 'spot' && market !== 'futures') ||
+      (strategy !== 'trend_momentum' && strategy !== 'grid' && strategy !== 'smart_dca')
+    ) {
+      return res.status(400).json({
+        error: {
+          code: 'INVALID_BACKTEST_REQUEST',
+          message: 'Valid symbol, market, and strategy are required',
+        },
+      });
+    }
+
+    const result = engine.runBacktestForPair({
+      symbol,
+      market,
+      strategy,
+      lookback_bars: Math.max(40, Math.min(500, Number(body?.lookback_bars ?? 200))),
+      stake_usdt: Math.max(10, Number(body?.stake_usdt ?? 100)),
+      fee_bps: Math.max(0, Math.min(100, Number(body?.fee_bps ?? (market === 'futures' ? 4 : 10)))),
+      stoploss_pct: Math.max(0.2, Math.min(50, Number(body?.stoploss_pct ?? 2.5))),
+      trailing_stop: Boolean(body?.trailing_stop),
+      trailing_offset_pct: Math.max(0.1, Math.min(20, Number(body?.trailing_offset_pct ?? 0.6))),
+      minimal_roi_pct: Math.max(0.2, Math.min(100, Number(body?.minimal_roi_pct ?? 2.0))),
+      enable_protections: body?.enable_protections !== false,
+      params_override: body?.params_override,
+    });
+    if (!result) {
+      return res.status(404).json({
+        error: { code: 'NOT_FOUND', message: `No candle data found for ${symbol} (${market})` },
+      });
+    }
+    res.json(result);
+  });
+
+  app.post('/api/hyperopt', (req, res) => {
+    const body = req.body as Partial<HyperoptRequest> | undefined;
+    const symbol = String(body?.symbol ?? '').trim();
+    const market = body?.market;
+    const strategy = body?.strategy;
+    const lossFn = body?.loss_function ?? 'SharpeHyperOptLoss';
+    const validLosses = [
+      'SharpeHyperOptLoss',
+      'SortinoHyperOptLoss',
+      'ProfitDrawDownHyperOptLoss',
+      'OnlyProfitHyperOptLoss',
+    ];
+
+    if (
+      !symbol ||
+      (market !== 'spot' && market !== 'futures') ||
+      (strategy !== 'trend_momentum' && strategy !== 'grid' && strategy !== 'smart_dca') ||
+      !validLosses.includes(lossFn)
+    ) {
+      return res.status(400).json({
+        error: {
+          code: 'INVALID_HYPEROPT_REQUEST',
+          message: 'Valid symbol, market, strategy, and loss_function are required',
+        },
+      });
+    }
+
+    const result = engine.runHyperoptForPair({
+      symbol,
+      market,
+      strategy,
+      lookback_bars: Math.max(60, Math.min(500, Number(body?.lookback_bars ?? 240))),
+      stake_usdt: Math.max(10, Number(body?.stake_usdt ?? 100)),
+      loss_function: lossFn,
+      epochs: Math.max(6, Math.min(50, Number(body?.epochs ?? 24))),
+      enable_protections: body?.enable_protections !== false,
+    });
+    if (!result) {
+      return res.status(404).json({
+        error: { code: 'NOT_FOUND', message: `No candle data found for ${symbol} (${market})` },
+      });
+    }
+    res.json(result);
   });
 
   // Serve Svelte 5 frontend via Vite middleware in dev, or web/dist in production

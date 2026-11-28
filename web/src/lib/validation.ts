@@ -26,6 +26,8 @@ export function formatStrategyName(strategy: string): string {
       return 'Smart DCA';
     case 'manual_close':
       return 'Manual close';
+    case 'force_entry':
+      return 'Force entry';
     default:
       return strategy;
   }
@@ -275,6 +277,29 @@ export function validateConfigClient(cfg: SanitizedBotConfig): ValidationIssue[]
       field: 'static_pairs',
       message: 'Add at least one static pair or enable the scanner',
     });
+  }
+
+  if (cfg.protections) {
+    const p = cfg.protections;
+    if (!Number.isInteger(p.cooldown_candles) || p.cooldown_candles < 0 || p.cooldown_candles > 500) {
+      issues.push({
+        field: 'protections.cooldown_candles',
+        message: 'Cooldown candles must be between 0 and 500',
+      });
+    }
+    if (!Number.isInteger(p.stoploss_guard_limit) || p.stoploss_guard_limit < 1 || p.stoploss_guard_limit > 50) {
+      issues.push({
+        field: 'protections.stoploss_guard_limit',
+        message: 'Stoploss guard limit must be between 1 and 50',
+      });
+    }
+    const maxDdStop = Number(p.max_drawdown_stop_pct);
+    if (!Number.isFinite(maxDdStop) || maxDdStop <= 0 || maxDdStop > 100) {
+      issues.push({
+        field: 'protections.max_drawdown_stop_pct',
+        message: 'Protection max drawdown stop must be between 0% and 100%',
+      });
+    }
   }
 
   return issues;

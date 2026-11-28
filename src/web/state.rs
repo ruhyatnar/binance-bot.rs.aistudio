@@ -1,8 +1,9 @@
 use crate::config::{BotConfig, MarketKind};
 use crate::web::dto::{
     CandleBarDto, CandleOverlaysDto, CandlesResponse, ConfigResponse, ConnectionStatusDto,
-    FillRecordDto, HistoryResponse, HorizonDto, OpenOrderDto, PositionDto, RiskSnapshotDto,
-    SessionDto, SnapshotResponse, TapeEventDto, TearSheetDto, UniverseItemDto,
+    FillRecordDto, HistoryResponse, HorizonDto, OpenOrderDto, PairLockDto, PositionDto,
+    ProtectionGuardStatusDto, ProtectionsSnapshotDto, RiskSnapshotDto, SessionDto,
+    SnapshotResponse, TapeEventDto, TearSheetDto, UniverseItemDto,
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -27,6 +28,14 @@ pub enum ControlCommand {
         scope: String,
         symbol: Option<String>,
         market: Option<MarketKind>,
+    },
+    ForceEntry {
+        symbol: String,
+        market: MarketKind,
+        side: String,
+        stake_usdt: f64,
+        order_type: String,
+        limit_price: Option<f64>,
     },
     TriggerScan,
     ReloadConfig(Box<BotConfig>),
@@ -109,6 +118,8 @@ pub struct DashboardState {
     pub horizon: HorizonDto,
     pub risk: RiskSnapshotDto,
     pub universe: Vec<UniverseItemDto>,
+    pub pair_locks: Vec<PairLockDto>,
+    lock_seq: u64,
     pub candles_cache: HashMap<(String, MarketKind), CachedCandleSeries>,
     pub tape_events: VecDeque<TapeEventDto>,
     pub fills: VecDeque<FillRecordDto>,
@@ -155,6 +166,8 @@ impl DashboardState {
             horizon,
             risk,
             universe: Vec::new(),
+            pair_locks: Vec::new(),
+            lock_seq: 0,
             candles_cache: HashMap::new(),
             tape_events: VecDeque::with_capacity(MAX_TAPE_EVENTS),
             fills: VecDeque::new(),
@@ -187,10 +200,99 @@ impl DashboardState {
         self.pending_ticks.drain().map(|(_, v)| v).collect()
     }
 
+    pub fn protections_snapshot(&self) -> ProtectionsSnapshotDto {
+        let now = Utc::now();
+        let active_locks: Vec<PairLockDto> = self
+            .pair_locks
+            .iter()
+            .filter(|l| {
+                DateTime::parse_from_rfc3339(&l.lock_until)
+                    .map(|dt| dt.with_timezone(&Utc) > now)
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        ProtectionsSnapshotDto {
+            enabled: true,
+            guards: vec![
+                ProtectionGuardStatusDto {
+                    name: "StoplossGuard".to_string(),
+                    enabled: true,
+                    triggered: active_locks
+                        .iter()
+                        .any(|l| l.reason.to_lowercase().contains("stoploss")),
+                    summary: "2 stops / 60m -> lock 30m".to_string(),
+                },
+                ProtectionGuardStatusDto {
+                    name: "CooldownPeriod".to_string(),
+                    enabled: true,
+                    triggered: false,
+                    summary: "3 candles after close".to_string(),
+                },
+                ProtectionGuardStatusDto {
+                    name: "MaxDrawdown".to_string(),
+                    enabled: true,
+                    triggered: self.horizon.drawdown_breached,
+                    summary: format!("Halt new entries at {}% DD", self.horizon.max_daily_drawdown_pct),
+                },
+            ],
+            locks: active_locks,
+        }
+    }
+
+    pub fn lock_pair(
+        &mut self,
+        symbol: String,
+        market: String,
+        side: String,
+        duration_mins: i64,
+        reason: String,
+    ) -> PairLockDto {
+        let now = Utc::now();
+        self.lock_seq += 1;
+        let lock = PairLockDto {
+            id: format!("lock_{}", self.lock_seq),
+            symbol: if symbol == "*" { "*".to_string() } else { symbol.to_uppercase() },
+            market,
+            side,
+            reason,
+            locked_at: now.to_rfc3339(),
+            lock_until: (now + chrono::Duration::minutes(duration_mins.clamp(1, 1440))).to_rfc3339(),
+        };
+        self.pair_locks.retain(|l| !(l.symbol == lock.symbol && l.market == lock.market && l.side == lock.side));
+        self.pair_locks.insert(0, lock.clone());
+        lock
+    }
+
+    pub fn unlock_pair(&mut self, lock_id: &str) -> bool {
+        let before = self.pair_locks.len();
+        self.pair_locks.retain(|l| l.id != lock_id);
+        self.pair_locks.len() < before
+    }
+
+    pub fn is_pair_locked(&self, symbol: &str, market: MarketKind, side: &str) -> Option<&PairLockDto> {
+        let now = Utc::now();
+        let norm = symbol.to_uppercase();
+        let mkt = match market {
+            MarketKind::Spot => "spot",
+            MarketKind::Futures => "futures",
+        };
+        self.pair_locks.iter().find(|l| {
+            let active = DateTime::parse_from_rfc3339(&l.lock_until)
+                .map(|dt| dt.with_timezone(&Utc) > now)
+                .unwrap_or(false);
+            active
+                && (l.symbol == "*" || l.symbol == norm)
+                && (l.market == "*" || l.market == mkt)
+                && (l.side == "*" || l.side == side)
+        })
+    }
+
     pub fn snapshot(&self) -> SnapshotResponse {
         SnapshotResponse {
             session: SessionDto {
                 testnet: self.config.testnet,
+                dry_run: false,
                 trading_enabled: self.trading_enabled,
                 started_at: self.started_at.to_rfc3339(),
                 next_scan_at: self.next_scan_at.map(|t| t.to_rfc3339()),
@@ -198,6 +300,7 @@ impl DashboardState {
             },
             horizon: self.horizon.clone(),
             risk: self.risk.clone(),
+            protections: self.protections_snapshot(),
             universe: self.universe.clone(),
             tape: self.tape_events.iter().take(100).cloned().collect(),
         }

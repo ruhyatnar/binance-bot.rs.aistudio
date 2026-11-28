@@ -10,7 +10,7 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, Uri, header},
     middleware,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use rust_embed::Embed;
 use std::net::SocketAddr;
@@ -59,7 +59,11 @@ pub fn build_router(bridge: state::WebBridge, auth_cfg: auth::AuthConfig) -> Rou
         .route("/api/control/trading-state", post(routes::post_trading_state))
         .route("/api/control/cancel-orders", post(routes::post_cancel_orders))
         .route("/api/control/close-position", post(routes::post_close_position))
+        .route("/api/control/force-entry", post(routes::post_force_entry))
         .route("/api/control/scan", post(routes::post_scan))
+        .route("/api/protections", get(routes::get_protections))
+        .route("/api/protections/lock", post(routes::post_lock_pair))
+        .route("/api/protections/lock/{id}", delete(routes::delete_lock_pair))
         .route("/api/ws", get(ws::ws_handler))
         .layer(middleware::from_fn_with_state(auth_cfg, auth::require_auth))
         .with_state(bridge);
@@ -75,7 +79,13 @@ pub fn build_router(bridge: state::WebBridge, auth_cfg: auth::AuthConfig) -> Rou
                 HeaderValue::from_static("http://127.0.0.1:3000"),
                 HeaderValue::from_static("http://localhost:3000"),
             ])
-            .allow_methods([Method::GET, Method::POST, Method::PUT, Method::OPTIONS])
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PUT,
+                Method::DELETE,
+                Method::OPTIONS,
+            ])
             .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
         router.layer(cors)
     };

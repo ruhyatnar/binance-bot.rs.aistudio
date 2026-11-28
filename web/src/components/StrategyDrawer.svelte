@@ -6,6 +6,11 @@
   let { item }: { item: UniverseItemDto } = $props();
 
   let confirmingClose = $state(false);
+  let forceEntryOpen = $state(false);
+  let forceSide = $state<'long' | 'short'>('long');
+  let forceOrderType = $state<'market' | 'limit'>('market');
+  let forceStake = $state<number>(75);
+  let forceLimitPrice = $state<string>('');
 
   let key = $derived(pairKey(item.symbol, item.market));
   let candlesData = $derived(deskStore.candlesByKey[key]);
@@ -13,10 +18,23 @@
 
   let closeBusy = $derived(deskStore.busyAction === `close_pair_${key}`);
   let cancelPairBusy = $derived(deskStore.busyAction === `cancel_pair_${key}`);
+  let forceBusy = $derived(deskStore.busyAction === `force_entry_${key}`);
+  let lockBusy = $derived(deskStore.busyAction === `lock_${item.symbol}_${item.market}`);
+
+  let activeLock = $derived(
+    (deskStore.snapshot?.protections?.locks ?? []).find(
+      (l) =>
+        (l.symbol === '*' || l.symbol === item.symbol) &&
+        (l.market === '*' || l.market === item.market),
+    ) ?? null,
+  );
 
   $effect(() => {
     if (!item.position) {
       confirmingClose = false;
+    }
+    if (item.market === 'spot' && forceSide === 'short') {
+      forceSide = 'long';
     }
   });
 
@@ -39,6 +57,21 @@
   async function handleConfirmClose() {
     await deskStore.closePairPosition(item.symbol, item.market);
     confirmingClose = false;
+  }
+
+  async function handleForceEntry(event: SubmitEvent) {
+    event.preventDefault();
+    const ok = await deskStore.submitForceEntry({
+      symbol: item.symbol,
+      market: item.market,
+      side: item.market === 'spot' ? 'long' : forceSide,
+      stake_usdt: Number(forceStake),
+      order_type: forceOrderType,
+      limit_price: forceOrderType === 'limit' && forceLimitPrice ? Number(forceLimitPrice) : undefined,
+    });
+    if (ok) {
+      forceEntryOpen = false;
+    }
   }
 </script>
 
@@ -177,16 +210,52 @@
     {/if}
   </div>
 
-  <!-- Pair Actions + Inline 2-step Close Confirmation -->
+  <!-- Pair Actions: Force-entry, Lock pair, Cancel orders, Inline 2-step Close -->
   <div class="mt-3.5 flex flex-wrap items-center justify-between gap-2.5">
-    <button
-      type="button"
-      class="btn-ledger"
-      disabled={item.open_orders.length === 0 || cancelPairBusy}
-      onclick={() => deskStore.cancelPairOrders(item.symbol, item.market)}
-    >
-      {cancelPairBusy ? 'Canceling pair orders...' : 'Cancel pair orders'}
-    </button>
+    <div class="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        class="btn-ledger"
+        aria-expanded={forceEntryOpen}
+        onclick={() => {
+          forceEntryOpen = !forceEntryOpen;
+          if (forceEntryOpen && !forceLimitPrice) {
+            forceLimitPrice = item.last_price;
+          }
+        }}
+      >
+        Force entry...
+      </button>
+
+      {#if activeLock}
+        <button
+          type="button"
+          class="btn-ledger"
+          style="border-color: var(--semantic-ochre); color: var(--semantic-ochre);"
+          onclick={() => deskStore.removePairLock(activeLock.id)}
+        >
+          Unlock {item.symbol}
+        </button>
+      {:else}
+        <button
+          type="button"
+          class="btn-ledger"
+          disabled={lockBusy}
+          onclick={() => deskStore.createPairLock(item.symbol, item.market, 30, 'Manual operator lock')}
+        >
+          {lockBusy ? 'Locking...' : 'Lock pair (30m)'}
+        </button>
+      {/if}
+
+      <button
+        type="button"
+        class="btn-ledger"
+        disabled={item.open_orders.length === 0 || cancelPairBusy}
+        onclick={() => deskStore.cancelPairOrders(item.symbol, item.market)}
+      >
+        {cancelPairBusy ? 'Canceling pair orders...' : 'Cancel pair orders'}
+      </button>
+    </div>
 
     {#if item.position}
       <button
@@ -202,6 +271,94 @@
       <span class="text-[12.5px]" style="color: var(--ink-muted);">Position is flat</span>
     {/if}
   </div>
+
+  {#if forceEntryOpen}
+    <form
+      class="mt-3 rounded-[4px] border px-3.5 py-3"
+      style="background-color: var(--bg-ledger); border-color: var(--accent-cobalt);"
+      onsubmit={handleForceEntry}
+      aria-label="Force entry order for {item.symbol}"
+    >
+      <div class="mb-2.5 flex flex-wrap items-baseline justify-between gap-2">
+        <span class="text-[13px] font-semibold" style="color: var(--ink-primary);">
+          Force entry · {item.symbol} ({item.market === 'spot' ? 'Spot' : 'Futures'})
+        </span>
+        <span class="text-[12px]" style="color: var(--ink-muted);">
+          Checked against Pair Locks &amp; BotRiskManager caps
+        </span>
+      </div>
+
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5 lg:items-end">
+        <div>
+          <label for="fe-side-{key}" class="mb-1 block text-[11.5px] font-medium" style="color: var(--ink-muted);">
+            Side
+          </label>
+          <select id="fe-side-{key}" class="input-ledger" bind:value={forceSide}>
+            <option value="long">Long (Buy)</option>
+            {#if item.market === 'futures'}
+              <option value="short">Short (Sell)</option>
+            {/if}
+          </select>
+        </div>
+
+        <div>
+          <label for="fe-type-{key}" class="mb-1 block text-[11.5px] font-medium" style="color: var(--ink-muted);">
+            Order type
+          </label>
+          <select id="fe-type-{key}" class="input-ledger" bind:value={forceOrderType}>
+            <option value="market">Market</option>
+            <option value="limit">Limit</option>
+          </select>
+        </div>
+
+        <div>
+          <label for="fe-stake-{key}" class="mb-1 block text-[11.5px] font-medium" style="color: var(--ink-muted);">
+            Stake (USDT)
+          </label>
+          <input
+            id="fe-stake-{key}"
+            type="number"
+            min="5"
+            step="5"
+            class="input-ledger num"
+            bind:value={forceStake}
+          />
+        </div>
+
+        {#if forceOrderType === 'limit'}
+          <div>
+            <label for="fe-limit-{key}" class="mb-1 block text-[11.5px] font-medium" style="color: var(--ink-muted);">
+              Limit price
+            </label>
+            <input
+              id="fe-limit-{key}"
+              type="text"
+              class="input-ledger num"
+              bind:value={forceLimitPrice}
+            />
+          </div>
+        {:else}
+          <div class="text-[12px] pb-1.5" style="color: var(--ink-muted);">
+            Est. price <span class="num font-medium" style="color: var(--ink-primary);">{formatNumber(item.last_price)}</span>
+          </div>
+        {/if}
+
+        <div class="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            class="btn-ledger"
+            disabled={forceBusy}
+            onclick={() => (forceEntryOpen = false)}
+          >
+            Cancel
+          </button>
+          <button type="submit" class="btn-ledger btn-primary" disabled={forceBusy}>
+            {forceBusy ? 'Submitting...' : 'Submit entry'}
+          </button>
+        </div>
+      </div>
+    </form>
+  {/if}
 
   {#if confirmingClose && item.position}
     {@const activePos = item.position}

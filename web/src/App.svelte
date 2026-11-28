@@ -3,6 +3,7 @@
   import { deskStore } from './lib/store.svelte';
   import TopBar from './components/TopBar.svelte';
   import DeskView from './routes/DeskView.svelte';
+  import LabView from './routes/LabView.svelte';
   import HistoryView from './routes/HistoryView.svelte';
   import ConfigView from './routes/ConfigView.svelte';
 
@@ -33,6 +34,8 @@
       {:else}
         <DeskView />
       {/if}
+    {:else if deskStore.route === '/lab'}
+      <LabView />
     {:else if deskStore.route === '/history'}
       <HistoryView />
     {:else if deskStore.route === '/config'}

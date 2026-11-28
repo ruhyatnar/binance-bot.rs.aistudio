@@ -21,6 +21,7 @@ export function humanizeClientOrderId(cid: string): string {
   if (cid.startsWith('dca_')) return 'Smart DCA';
   if (cid.startsWith('trd_ro_')) return 'Trend exit (reduce-only)';
   if (cid.startsWith('trd_')) return 'Trend momentum';
+  if (cid.startsWith('force_')) return 'Force entry';
   if (cid.startsWith('cls_')) return 'Manual close';
   return 'Execution order';
 }
@@ -35,6 +36,8 @@ export function formatStrategyLabel(strategy: string): string {
       return 'Smart DCA';
     case 'manual_close':
       return 'Manual close';
+    case 'force_entry':
+      return 'Force entry';
     default:
       return strategy;
   }
@@ -319,6 +322,41 @@ export function validateBotConfig(cfg: SanitizedBotConfig): ConfigValidationErro
       field: 'static_pairs',
       message: 'Configure at least one static pair or enable the dynamic scanner',
     });
+  }
+
+  if (cfg.protections) {
+    const p = cfg.protections;
+    if (!Number.isInteger(p.cooldown_candles) || p.cooldown_candles < 0 || p.cooldown_candles > 500) {
+      errors.push({
+        field: 'protections.cooldown_candles',
+        message: 'Cooldown candles must be an integer between 0 and 500',
+      });
+    }
+    if (!Number.isInteger(p.stoploss_guard_limit) || p.stoploss_guard_limit < 1 || p.stoploss_guard_limit > 50) {
+      errors.push({
+        field: 'protections.stoploss_guard_limit',
+        message: 'Stoploss guard trade limit must be between 1 and 50',
+      });
+    }
+    if (!Number.isInteger(p.stoploss_guard_lookback_mins) || p.stoploss_guard_lookback_mins < 5) {
+      errors.push({
+        field: 'protections.stoploss_guard_lookback_mins',
+        message: 'Stoploss guard lookback must be at least 5 minutes',
+      });
+    }
+    if (!Number.isInteger(p.stoploss_guard_stop_mins) || p.stoploss_guard_stop_mins < 5) {
+      errors.push({
+        field: 'protections.stoploss_guard_stop_mins',
+        message: 'Stoploss guard lock duration must be at least 5 minutes',
+      });
+    }
+    const maxDdStop = parseFiniteNumber(p.max_drawdown_stop_pct);
+    if (!Number.isFinite(maxDdStop) || maxDdStop <= 0 || maxDdStop > 100) {
+      errors.push({
+        field: 'protections.max_drawdown_stop_pct',
+        message: 'Protection max drawdown stop must be between 0% and 100%',
+      });
+    }
   }
 
   return errors;

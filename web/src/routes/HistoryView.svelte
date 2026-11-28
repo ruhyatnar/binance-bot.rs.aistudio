@@ -52,6 +52,22 @@
     if (n < 0) return 'var(--semantic-carmine)';
     return 'var(--ink-muted)';
   }
+
+  function formatSignedUsd(raw: string): string {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return raw;
+    if (n === 0) return '$0.00';
+    const abs = Math.abs(n).toFixed(2);
+    return n > 0 ? `+$${abs}` : `-$${abs}`;
+  }
+
+  function formatOrigin(strategy: string, cidLabel: string): string {
+    const stratLabel = formatStrategyName(strategy);
+    if (stratLabel.toLowerCase() === cidLabel.toLowerCase()) {
+      return stratLabel;
+    }
+    return `${stratLabel} · ${cidLabel}`;
+  }
 </script>
 
 <div class="space-y-4">
@@ -109,7 +125,7 @@
             class="num mt-0.5 text-[18px] font-semibold"
             style="color: {pnlColor(ts.realized_pnl_usdt)};"
           >
-            ${ts.realized_pnl_usdt}
+            {formatSignedUsd(ts.realized_pnl_usdt)}
           </div>
         </div>
       </div>
@@ -166,6 +182,7 @@
           <option value="trend_momentum">Trend</option>
           <option value="grid">Grid</option>
           <option value="smart_dca">Smart DCA</option>
+          <option value="force_entry">Force entry</option>
           <option value="manual_close">Manual close</option>
         </select>
       </form>
@@ -213,7 +230,7 @@
                 </td>
                 <td class="px-3 py-2.5">
                   <div class="text-[13px]" style="color: var(--ink-primary);">
-                    {formatStrategyName(fill.strategy)} · {fill.cid_label}
+                    {formatOrigin(fill.strategy, fill.cid_label)}
                   </div>
                   <div class="mono text-[11px]" style="color: var(--ink-muted);">
                     {fill.client_order_id}
@@ -243,7 +260,7 @@
                   class="num py-2.5 pl-3 pr-4 text-right font-medium"
                   style="color: {pnlColor(fill.realized_pnl_usdt)};"
                 >
-                  {fill.realized_pnl_usdt === '0.00' ? '—' : `$${fill.realized_pnl_usdt}`}
+                  {fill.realized_pnl_usdt === '0.00' ? '—' : formatSignedUsd(fill.realized_pnl_usdt)}
                 </td>
               </tr>
             {/each}

@@ -3,11 +3,15 @@ import {
   closePosition,
   fetchCandles,
   fetchSnapshot,
+  forceEntry,
+  lockPair,
   setTradingState,
   triggerScan,
+  unlockPair,
 } from './api';
 import type {
   CandlesResponse,
+  ForceEntryRequest,
   MarketKind,
   RoutePath,
   SnapshotResponse,
@@ -15,6 +19,7 @@ import type {
 } from './types';
 
 function resolveRoute(pathname: string): RoutePath {
+  if (pathname === '/lab') return '/lab';
   if (pathname === '/history') return '/history';
   if (pathname === '/config') return '/config';
   return '/';
@@ -72,8 +77,11 @@ class DeskStore {
   navigate(target: RoutePath) {
     if (this.route === target) return;
     this.route = target;
-    if (typeof window !== 'undefined' && window.location.pathname !== target) {
-      window.history.pushState({}, '', target);
+    if (typeof window !== 'undefined') {
+      if (window.location.pathname !== target) {
+        window.history.pushState({}, '', target);
+      }
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     }
   }
 
@@ -211,6 +219,66 @@ class DeskStore {
       this.setFeedback('info', `Scanner cycle completed. ${added}`);
     } catch (err) {
       this.setFeedback('error', err instanceof Error ? err.message : 'Failed to trigger scan');
+    } finally {
+      this.busyAction = null;
+    }
+  }
+
+  async submitForceEntry(payload: ForceEntryRequest): Promise<boolean> {
+    const key = pairKey(payload.symbol, payload.market);
+    this.busyAction = `force_entry_${key}`;
+    try {
+      const res = await forceEntry(payload);
+      await this.refreshSnapshot();
+      const mode = res.order_type === 'limit' ? 'limit order placed' : 'market fill';
+      this.setFeedback(
+        'info',
+        `Force-entry ${res.side.toUpperCase()} ${res.qty} ${res.symbol} @ ${res.price} (${mode}).`,
+      );
+      return true;
+    } catch (err) {
+      this.setFeedback('error', err instanceof Error ? err.message : 'Force-entry rejected');
+      return false;
+    } finally {
+      this.busyAction = null;
+    }
+  }
+
+  async createPairLock(
+    symbol: string,
+    market: MarketKind | '*',
+    durationMins = 30,
+    reason = 'Manual operator lock',
+  ) {
+    this.busyAction = `lock_${symbol}_${market}`;
+    try {
+      const res = await lockPair({ symbol, market, duration_mins: durationMins, reason });
+      if (this.snapshot) {
+        this.snapshot.protections = res.protections;
+      }
+      await this.refreshSnapshot();
+      this.setFeedback(
+        'info',
+        `Locked ${symbol === '*' ? 'all pairs' : `${symbol} ${market === 'spot' ? 'Spot' : 'Futures'}`} for ${durationMins}m.`,
+      );
+    } catch (err) {
+      this.setFeedback('error', err instanceof Error ? err.message : 'Failed to lock pair');
+    } finally {
+      this.busyAction = null;
+    }
+  }
+
+  async removePairLock(lockId: string) {
+    this.busyAction = `unlock_${lockId}`;
+    try {
+      const res = await unlockPair(lockId);
+      if (this.snapshot) {
+        this.snapshot.protections = res.protections;
+      }
+      await this.refreshSnapshot();
+      this.setFeedback('info', 'Pair lock removed. Entries re-enabled for pair.');
+    } catch (err) {
+      this.setFeedback('error', err instanceof Error ? err.message : 'Failed to unlock pair');
     } finally {
       this.busyAction = null;
     }

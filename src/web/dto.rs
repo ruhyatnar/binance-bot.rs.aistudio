@@ -45,10 +45,37 @@ pub struct ConnectionStatusDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionDto {
     pub testnet: bool,
+    pub dry_run: bool,
     pub trading_enabled: bool,
     pub started_at: String,
     pub next_scan_at: Option<String>,
     pub connections: ConnectionStatusDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairLockDto {
+    pub id: String,
+    pub symbol: String,
+    pub market: String,
+    pub side: String,
+    pub reason: String,
+    pub locked_at: String,
+    pub lock_until: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProtectionGuardStatusDto {
+    pub name: String,
+    pub enabled: bool,
+    pub triggered: bool,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProtectionsSnapshotDto {
+    pub enabled: bool,
+    pub guards: Vec<ProtectionGuardStatusDto>,
+    pub locks: Vec<PairLockDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,6 +168,7 @@ pub struct SnapshotResponse {
     pub session: SessionDto,
     pub horizon: HorizonDto,
     pub risk: RiskSnapshotDto,
+    pub protections: ProtectionsSnapshotDto,
     pub universe: Vec<UniverseItemDto>,
     pub tape: Vec<TapeEventDto>,
 }
@@ -337,6 +365,25 @@ pub struct ClosePositionRequest {
     pub confirm: bool,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct ForceEntryRequest {
+    pub symbol: String,
+    pub market: MarketKind,
+    pub side: String,
+    pub stake_usdt: f64,
+    pub order_type: Option<String>,
+    pub limit_price: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LockPairRequest {
+    pub symbol: String,
+    pub market: Option<String>,
+    pub side: Option<String>,
+    pub duration_mins: Option<i64>,
+    pub reason: Option<String>,
+}
+
 pub fn humanize_client_order_id(cid: &str) -> String {
     if cid.starts_with("grid_") {
         "Grid".to_string()
@@ -348,6 +395,8 @@ pub fn humanize_client_order_id(cid: &str) -> String {
         "Trend exit (reduce-only)".to_string()
     } else if cid.starts_with("trd_") {
         "Trend momentum".to_string()
+    } else if cid.starts_with("force_") {
+        "Force entry".to_string()
     } else if cid.starts_with("cls_") {
         "Manual close".to_string()
     } else {

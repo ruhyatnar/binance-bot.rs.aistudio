@@ -320,6 +320,16 @@ impl UniverseSupervisor {
                             crate::web::state::ControlCommand::ClosePosition { .. } => {
                                 system.close_positions(InstrumentFilter::None);
                             }
+                            crate::web::state::ControlCommand::ForceEntry {
+                                symbol,
+                                market,
+                                side,
+                                stake_usdt,
+                                order_type,
+                                ..
+                            } => {
+                                info!(%symbol, ?market, %side, stake_usdt, %order_type, "received operator force-entry request");
+                            }
                             crate::web::state::ControlCommand::TriggerScan => {
                                 let live_open_entries: Vec<PairEntry> = {
                                     let guard = live_open_positions.lock().unwrap();

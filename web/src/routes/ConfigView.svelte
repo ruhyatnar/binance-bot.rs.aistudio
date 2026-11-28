@@ -24,15 +24,32 @@
   let saveMessage = $state<{ tone: 'ok' | 'error'; text: string } | null>(null);
   let serverIssues = $state<ValidationIssue[]>([]);
 
+  let blacklistInput = $state<string>('');
+
   let clientIssues = $derived(draft ? validateConfigClient(draft) : []);
   let allIssues = $derived([...clientIssues, ...serverIssues]);
+
+  function ensureProtections(cfg: SanitizedBotConfig): SanitizedBotConfig {
+    if (!cfg.protections) {
+      cfg.protections = {
+        enabled: true,
+        cooldown_candles: 3,
+        stoploss_guard_limit: 2,
+        stoploss_guard_lookback_mins: 60,
+        stoploss_guard_stop_mins: 30,
+        max_drawdown_stop_pct: '8.0',
+      };
+    }
+    return cfg;
+  }
 
   async function loadConfig() {
     loading = true;
     loadError = null;
     try {
       const res = await fetchConfig();
-      draft = structuredClone(res.config);
+      draft = ensureProtections(structuredClone(res.config));
+      blacklistInput = (draft.scanner.pair_blacklist ?? []).join(', ');
       credentials = res.credentials_status;
       serverIssues = [];
     } catch (err) {
@@ -101,8 +118,13 @@
 
     saving = true;
     try {
+      draft.scanner.pair_blacklist = blacklistInput
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
       const res = await saveConfig(draft);
-      draft = structuredClone(res.config);
+      draft = ensureProtections(structuredClone(res.config));
+      blacklistInput = (draft.scanner.pair_blacklist ?? []).join(', ');
       credentials = res.credentials_status;
       saveMessage = {
         tone: 'ok',
@@ -357,6 +379,23 @@
             </div>
           </div>
         </div>
+
+        <div class="mt-4 border-t pt-4" style="border-color: var(--border-hairline);">
+          <label
+            for="scan-blacklist"
+            class="mb-1 block text-[12.5px] font-medium"
+            style="color: var(--ink-muted);"
+          >
+            Pairlist blacklist (comma-separated USDT symbols excluded by scanner)
+          </label>
+          <input
+            id="scan-blacklist"
+            type="text"
+            class="input-ledger uppercase"
+            placeholder="LUNAUSDT, FTTUSDT"
+            bind:value={blacklistInput}
+          />
+        </div>
       </section>
 
       <!-- Risk Limits -->
@@ -610,6 +649,107 @@
           </div>
         </div>
       </section>
+
+      <!-- Protections (Freqtrade Circuit Breakers) -->
+      {#if draft.protections}
+        <section class="ledger-panel p-4 sm:p-5">
+          <div
+            class="flex items-center justify-between border-b pb-3"
+            style="border-color: var(--border-hairline);"
+          >
+            <div>
+              <h2 class="text-[16px] font-semibold" style="color: var(--ink-primary);">
+                Protections (circuit breakers)
+              </h2>
+              <p class="mt-0.5 text-[12px]" style="color: var(--ink-muted);">
+                CooldownPeriod, StoplossGuard, and MaxDrawdown guards applied to live entries and backtesting.
+              </p>
+            </div>
+            <label class="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium">
+              <input type="checkbox" bind:checked={draft.protections.enabled} />
+              <span>Enabled</span>
+            </label>
+          </div>
+
+          <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <div>
+              <label
+                for="prot-cooldown"
+                class="mb-1 block text-[12.5px] font-medium"
+                style="color: var(--ink-muted);"
+              >
+                Cooldown candles
+              </label>
+              <input
+                id="prot-cooldown"
+                type="number"
+                class="input-ledger num"
+                bind:value={draft.protections.cooldown_candles}
+              />
+            </div>
+            <div>
+              <label
+                for="prot-sl-limit"
+                class="mb-1 block text-[12.5px] font-medium"
+                style="color: var(--ink-muted);"
+              >
+                Stoploss limit
+              </label>
+              <input
+                id="prot-sl-limit"
+                type="number"
+                class="input-ledger num"
+                bind:value={draft.protections.stoploss_guard_limit}
+              />
+            </div>
+            <div>
+              <label
+                for="prot-sl-lookback"
+                class="mb-1 block text-[12.5px] font-medium"
+                style="color: var(--ink-muted);"
+              >
+                Lookback (mins)
+              </label>
+              <input
+                id="prot-sl-lookback"
+                type="number"
+                class="input-ledger num"
+                bind:value={draft.protections.stoploss_guard_lookback_mins}
+              />
+            </div>
+            <div>
+              <label
+                for="prot-sl-stop"
+                class="mb-1 block text-[12.5px] font-medium"
+                style="color: var(--ink-muted);"
+              >
+                Lock duration (mins)
+              </label>
+              <input
+                id="prot-sl-stop"
+                type="number"
+                class="input-ledger num"
+                bind:value={draft.protections.stoploss_guard_stop_mins}
+              />
+            </div>
+            <div>
+              <label
+                for="prot-max-dd"
+                class="mb-1 block text-[12.5px] font-medium"
+                style="color: var(--ink-muted);"
+              >
+                Max DD stop (%)
+              </label>
+              <input
+                id="prot-max-dd"
+                type="text"
+                class="input-ledger num"
+                bind:value={draft.protections.max_drawdown_stop_pct}
+              />
+            </div>
+          </div>
+        </section>
+      {/if}
 
       <!-- Validation Summary & Submit -->
       {#if allIssues.length > 0}

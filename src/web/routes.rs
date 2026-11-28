@@ -1,12 +1,12 @@
 use crate::config::{BotConfig, MarketKind};
 use crate::web::dto::{
-    ApiErrorEnvelope, CancelOrdersRequest, ClosePositionRequest, HealthResponse,
-    SanitizedBotConfigDto, TradingStateRequest, TradingStateResponse,
+    ApiErrorEnvelope, CancelOrdersRequest, ClosePositionRequest, ForceEntryRequest, HealthResponse,
+    LockPairRequest, SanitizedBotConfigDto, TradingStateRequest, TradingStateResponse,
 };
 use crate::web::state::{ControlCommand, WebBridge, WsEvent};
 use axum::{
     Json,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -317,4 +317,115 @@ pub async fn post_scan(State(bridge): State<WebBridge>) -> Response {
             .into_response();
     }
     (StatusCode::ACCEPTED, Json(json!({ "accepted": true }))).into_response()
+}
+
+pub async fn post_force_entry(
+    State(bridge): State<WebBridge>,
+    Json(req): Json<ForceEntryRequest>,
+) -> Response {
+    if req.symbol.trim().is_empty() || !req.stake_usdt.is_finite() || req.stake_usdt <= 0.0 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiErrorEnvelope::new(
+                "INVALID_BODY",
+                "symbol and positive stake_usdt are required",
+                None,
+            )),
+        )
+            .into_response();
+    }
+    if req.side != "long" && req.side != "short" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiErrorEnvelope::new(
+                "INVALID_SIDE",
+                "side must be 'long' or 'short'",
+                Some(json!({ "field": "side" })),
+            )),
+        )
+            .into_response();
+    }
+    {
+        let guard = bridge.state.read().await;
+        if let Some(lock) = guard.is_pair_locked(&req.symbol, req.market, &req.side) {
+            return (
+                StatusCode::CONFLICT,
+                Json(ApiErrorEnvelope::new(
+                    "PAIR_LOCKED",
+                    format!("{} is locked ({})", req.symbol.to_uppercase(), lock.reason),
+                    None,
+                )),
+            )
+                .into_response();
+        }
+    }
+    let order_type = req.order_type.unwrap_or_else(|| "market".to_string());
+    if bridge
+        .control_tx
+        .send(ControlCommand::ForceEntry {
+            symbol: req.symbol.to_uppercase(),
+            market: req.market,
+            side: req.side,
+            stake_usdt: req.stake_usdt,
+            order_type,
+            limit_price: req.limit_price,
+        })
+        .await
+        .is_err()
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiErrorEnvelope::new(
+                "ENGINE_UNAVAILABLE",
+                "trading engine control channel closed",
+                None,
+            )),
+        )
+            .into_response();
+    }
+    (StatusCode::ACCEPTED, Json(json!({ "accepted": true }))).into_response()
+}
+
+pub async fn get_protections(State(bridge): State<WebBridge>) -> impl IntoResponse {
+    let guard = bridge.state.read().await;
+    Json(guard.protections_snapshot())
+}
+
+pub async fn post_lock_pair(
+    State(bridge): State<WebBridge>,
+    Json(req): Json<LockPairRequest>,
+) -> Response {
+    if req.symbol.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiErrorEnvelope::new("INVALID_LOCK", "symbol is required", None)),
+        )
+            .into_response();
+    }
+    let mut guard = bridge.state.write().await;
+    let lock = guard.lock_pair(
+        req.symbol,
+        req.market.unwrap_or_else(|| "*".to_string()),
+        req.side.unwrap_or_else(|| "*".to_string()),
+        req.duration_mins.unwrap_or(30),
+        req.reason.unwrap_or_else(|| "Manual operator lock".to_string()),
+    );
+    let protections = guard.protections_snapshot();
+    (StatusCode::CREATED, Json(json!({ "lock": lock, "protections": protections }))).into_response()
+}
+
+pub async fn delete_lock_pair(
+    State(bridge): State<WebBridge>,
+    Path(id): Path<String>,
+) -> Response {
+    let mut guard = bridge.state.write().await;
+    if !guard.unlock_pair(&id) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiErrorEnvelope::new("NOT_FOUND", format!("lock '{id}' not found"), None)),
+        )
+            .into_response();
+    }
+    let protections = guard.protections_snapshot();
+    Json(json!({ "removed": true, "protections": protections })).into_response()
 }

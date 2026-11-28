@@ -3,7 +3,7 @@ export type StrategyName = 'trend_momentum' | 'grid' | 'smart_dca';
 export type PairSource = 'static' | 'scanner' | 'retained';
 export type OrderStatus = 'open' | 'open_in_flight' | 'cancel_in_flight';
 export type TapeCategory = 'fill' | 'block' | 'system';
-export type RoutePath = '/' | '/history' | '/config';
+export type RoutePath = '/' | '/lab' | '/history' | '/config';
 
 export interface PairEntry {
   symbol: string;
@@ -19,6 +19,16 @@ export interface ScannerConfig {
   max_dynamic_pairs: number;
   markets: MarketKind[];
   dynamic_strategies: StrategyName[];
+  pair_blacklist?: string[];
+}
+
+export interface ProtectionsConfig {
+  enabled: boolean;
+  cooldown_candles: number;
+  stoploss_guard_limit: number;
+  stoploss_guard_lookback_mins: number;
+  stoploss_guard_stop_mins: number;
+  max_drawdown_stop_pct: string;
 }
 
 export interface RiskConfig {
@@ -48,6 +58,7 @@ export interface SanitizedBotConfig {
   scanner: ScannerConfig;
   risk: RiskConfig;
   strategies: StrategyParamsConfig;
+  protections?: ProtectionsConfig;
 }
 
 export interface CredentialsStatus {
@@ -71,10 +82,34 @@ export interface ConnectionStatus {
 
 export interface SessionDto {
   testnet: boolean;
+  dry_run: boolean;
   trading_enabled: boolean;
   started_at: string;
   next_scan_at: string | null;
   connections: ConnectionStatus;
+}
+
+export interface PairLockDto {
+  id: string;
+  symbol: string;
+  market: MarketKind | '*';
+  side: 'long' | 'short' | '*';
+  reason: string;
+  locked_at: string;
+  lock_until: string;
+}
+
+export interface ProtectionGuardStatusDto {
+  name: 'StoplossGuard' | 'CooldownPeriod' | 'MaxDrawdown';
+  enabled: boolean;
+  triggered: boolean;
+  summary: string;
+}
+
+export interface ProtectionsSnapshotDto {
+  enabled: boolean;
+  guards: ProtectionGuardStatusDto[];
+  locks: PairLockDto[];
 }
 
 export interface HorizonDto {
@@ -151,6 +186,7 @@ export interface SnapshotResponse {
   session: SessionDto;
   horizon: HorizonDto;
   risk: RiskSnapshotDto;
+  protections: ProtectionsSnapshotDto;
   universe: UniverseItemDto[];
   tape: TapeEventDto[];
 }
@@ -226,7 +262,7 @@ export interface FillRecordDto {
   ts: string;
   symbol: string;
   market: MarketKind;
-  strategy: StrategyName | 'manual_close';
+  strategy: StrategyName | 'manual_close' | 'force_entry';
   side: 'buy' | 'sell';
   price: string;
   qty: string;
@@ -238,6 +274,119 @@ export interface FillRecordDto {
 export interface HistoryResponse {
   tear_sheet: TearSheetDto;
   fills: FillRecordDto[];
+}
+
+export type BacktestExitReason = 'roi' | 'trailing_stop' | 'stop_loss' | 'signal' | 'end_of_range';
+
+export interface BacktestRequest {
+  symbol: string;
+  market: MarketKind;
+  strategy: StrategyName;
+  lookback_bars: number;
+  stake_usdt: number;
+  fee_bps: number;
+  stoploss_pct: number;
+  trailing_stop: boolean;
+  trailing_offset_pct: number;
+  minimal_roi_pct: number;
+  enable_protections: boolean;
+  params_override?: Partial<StrategyParamsConfig>;
+}
+
+export interface BacktestTradeDto {
+  id: string;
+  side: 'long' | 'short';
+  entry_time: number;
+  exit_time: number;
+  entry_price: string;
+  exit_price: string;
+  qty: string;
+  pnl_usdt: string;
+  pnl_pct: string;
+  exit_reason: BacktestExitReason;
+  duration_bars: number;
+}
+
+export interface BacktestEquityPointDto {
+  time: number;
+  equity: number;
+}
+
+export interface BacktestMetricsDto {
+  initial_balance_usdt: number;
+  final_balance_usdt: number;
+  net_profit_usdt: number;
+  total_return_pct: number;
+  total_trades: number;
+  wins: number;
+  losses: number;
+  win_rate_pct: number;
+  profit_factor: number;
+  sharpe_ratio: number;
+  sortino_ratio: number;
+  max_drawdown_pct: number;
+  avg_duration_bars: number;
+  protection_lockouts: number;
+  exit_reasons: Record<BacktestExitReason, number>;
+}
+
+export interface BacktestResponse {
+  request: BacktestRequest;
+  interval_secs: number;
+  bars_evaluated: number;
+  metrics: BacktestMetricsDto;
+  equity_curve: BacktestEquityPointDto[];
+  trades: BacktestTradeDto[];
+}
+
+export type HyperoptLossFunction =
+  | 'SharpeHyperOptLoss'
+  | 'SortinoHyperOptLoss'
+  | 'ProfitDrawDownHyperOptLoss'
+  | 'OnlyProfitHyperOptLoss';
+
+export interface HyperoptRequest {
+  symbol: string;
+  market: MarketKind;
+  strategy: StrategyName;
+  lookback_bars: number;
+  stake_usdt: number;
+  loss_function: HyperoptLossFunction;
+  epochs: number;
+  enable_protections: boolean;
+}
+
+export interface HyperoptEpochDto {
+  epoch: number;
+  rank: number;
+  loss: number;
+  net_profit_usdt: number;
+  total_return_pct: number;
+  total_trades: number;
+  win_rate_pct: number;
+  max_drawdown_pct: number;
+  sharpe_ratio: number;
+  stoploss_pct: number;
+  minimal_roi_pct: number;
+  trailing_stop: boolean;
+  params_summary: string;
+  strategy_patch: Partial<StrategyParamsConfig>;
+}
+
+export interface HyperoptResponse {
+  request: HyperoptRequest;
+  evaluated_epochs: number;
+  best_epoch: HyperoptEpochDto | null;
+  epochs: HyperoptEpochDto[];
+}
+
+export interface ForceEntryRequest {
+  symbol: string;
+  market: MarketKind;
+  side: 'long' | 'short';
+  stake_usdt: number;
+  order_type?: 'market' | 'limit';
+  limit_price?: number;
 }
 
 export type WsEvent =

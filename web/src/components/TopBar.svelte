@@ -5,6 +5,7 @@
 
   const navItems: Array<{ path: RoutePath; label: string }> = [
     { path: '/', label: 'Desk' },
+    { path: '/lab', label: 'Lab' },
     { path: '/history', label: 'History' },
     { path: '/config', label: 'Config' },
   ];
@@ -40,9 +41,11 @@
         >
           <span
             class="font-medium whitespace-nowrap"
-            style="color: {session.testnet ? 'var(--semantic-ochre)' : 'var(--semantic-carmine)'};"
+            style="color: {session.testnet || session.dry_run
+              ? 'var(--semantic-ochre)'
+              : 'var(--semantic-carmine)'};"
           >
-            {session.testnet ? 'Testnet' : 'Live'}
+            {session.dry_run ? 'Dry-Run' : session.testnet ? 'Testnet' : 'Live'}
           </span>
           <span aria-hidden="true">·</span>
           <span class="whitespace-nowrap">

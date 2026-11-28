@@ -1,17 +1,25 @@
 import type {
+  BacktestRequest,
+  BacktestResponse,
   CandleBarDto,
   CandleOverlaysDto,
   CandlesResponse,
   ConfigResponse,
   ConnectionStatus,
   FillRecordDto,
+  ForceEntryRequest,
   HistoryResponse,
   HorizonDto,
+  HyperoptRequest,
+  HyperoptResponse,
   LinePointDto,
   MarketKind,
   OpenOrderDto,
+  PairLockDto,
   PairSource,
   PositionDto,
+  ProtectionsConfig,
+  ProtectionsSnapshotDto,
   RiskSnapshotDto,
   SanitizedBotConfig,
   SnapshotResponse,
@@ -21,6 +29,12 @@ import type {
   UniverseItemDto,
   WsEvent,
 } from './types';
+import {
+  DEFAULT_PROTECTIONS_CONFIG,
+  buildBacktestSeries,
+  runBacktest,
+  runHyperopt,
+} from './freqtrade';
 import {
   MAX_CANDLE_HISTORY,
   formatStrategyLabel,
@@ -157,6 +171,7 @@ export class ExecutionDeskEngine {
   private startedAt: number;
   private tradingEnabled = true;
   private testnet = true;
+  private dryRun = true;
   private baseEquityUsdt = 12338.22;
   private realizedPnlUsdt = 142.18;
   private dailyPeakUsdt = 12636.9;
@@ -165,10 +180,12 @@ export class ExecutionDeskEngine {
   private eventSeq = 200;
   private orderSeq = 4100;
   private fillSeq = 900;
+  private lockSeq = 10;
   private tickCounter = 0;
   private config: SanitizedBotConfig;
   private connections: ConnectionStatus;
   private pairs = new Map<string, InternalPairState>();
+  private pairLocks: PairLockDto[] = [];
   private tape: TapeEventDto[] = [];
   private fills: FillRecordDto[] = [];
   private listeners = new Set<(evt: WsEvent) => void>();
@@ -190,6 +207,7 @@ export class ExecutionDeskEngine {
         max_dynamic_pairs: 5,
         markets: ['spot', 'futures'],
         dynamic_strategies: ['trend_momentum'],
+        pair_blacklist: ['LUNAUSDT', 'FTTUSDT'],
       },
       risk: {
         max_order_notional_usdt: '100',
@@ -210,6 +228,7 @@ export class ExecutionDeskEngine {
         dca_cooldown_secs: 60,
         dca_max_steps: 5,
       },
+      protections: structuredClone(DEFAULT_PROTECTIONS_CONFIG),
     };
     this.nextScanAt = nowMs + 134_000;
     this.connections = {
@@ -661,12 +680,369 @@ export class ExecutionDeskEngine {
     };
   }
 
+  private getProtectionsConfig(): ProtectionsConfig {
+    return this.config.protections ?? DEFAULT_PROTECTIONS_CONFIG;
+  }
+
+  private pruneExpiredLocks(nowMs = Date.now()): void {
+    this.pairLocks = this.pairLocks.filter((l) => Date.parse(l.lock_until) > nowMs);
+  }
+
+  public getProtections(nowMs = Date.now()): ProtectionsSnapshotDto {
+    this.pruneExpiredLocks(nowMs);
+    const p = this.getProtectionsConfig();
+    const { horizon } = this.computeHorizonAndRisk();
+    const ddPct = Number(horizon.daily_drawdown_pct);
+    const ddStop = Number(p.max_drawdown_stop_pct);
+    const ddTriggered = p.enabled && ddStop > 0 && ddPct >= ddStop;
+
+    return {
+      enabled: p.enabled,
+      guards: [
+        {
+          name: 'StoplossGuard',
+          enabled: p.enabled,
+          triggered: this.pairLocks.some((l) => l.reason.toLowerCase().includes('stoploss')),
+          summary: `${p.stoploss_guard_limit} stops / ${p.stoploss_guard_lookback_mins}m -> lock ${p.stoploss_guard_stop_mins}m`,
+        },
+        {
+          name: 'CooldownPeriod',
+          enabled: p.enabled,
+          triggered: false,
+          summary: `${p.cooldown_candles} candle${p.cooldown_candles === 1 ? '' : 's'} after close`,
+        },
+        {
+          name: 'MaxDrawdown',
+          enabled: p.enabled,
+          triggered: ddTriggered,
+          summary: `Halt new entries at ${ddStop.toFixed(1)}% DD`,
+        },
+      ],
+      locks: this.pairLocks.map((l) => ({ ...l })),
+    };
+  }
+
+  public lockPair(
+    req: {
+      symbol: string;
+      market: MarketKind | '*';
+      side?: 'long' | 'short' | '*';
+      duration_mins: number;
+      reason?: string;
+    },
+    nowMs = Date.now(),
+  ): PairLockDto {
+    this.pruneExpiredLocks(nowMs);
+    const symbol = req.symbol === '*' ? '*' : normalizeSymbol(req.symbol);
+    const durationMins = Math.max(1, Math.min(1440, Math.round(req.duration_mins || 30)));
+    const lock: PairLockDto = {
+      id: `lock_${++this.lockSeq}`,
+      symbol,
+      market: req.market,
+      side: req.side ?? '*',
+      reason: req.reason?.trim() || 'Manual operator lock',
+      locked_at: new Date(nowMs).toISOString(),
+      lock_until: new Date(nowMs + durationMins * 60_000).toISOString(),
+    };
+    this.pairLocks = this.pairLocks.filter(
+      (l) => !(l.symbol === lock.symbol && l.market === lock.market && l.side === lock.side),
+    );
+    this.pairLocks.unshift(lock);
+
+    this.pushTape(
+      {
+        category: 'block',
+        symbol: symbol === '*' ? undefined : symbol,
+        market: req.market === '*' ? undefined : req.market,
+        summary: `Locked ${symbol === '*' ? 'all pairs' : `${symbol} ${req.market === 'spot' ? 'Spot' : 'Futures'}`} for ${durationMins}m`,
+        detail: lock.reason,
+      },
+      nowMs,
+    );
+    this.emit({
+      type: 'risk_block',
+      symbol: symbol === '*' ? 'GLOBAL' : symbol,
+      market: req.market === '*' ? 'spot' : req.market,
+      reason: `Pair locked (${lock.reason})`,
+      ts: new Date(nowMs).toISOString(),
+    });
+    return lock;
+  }
+
+  public unlockPair(lockId: string, nowMs = Date.now()): { removed: boolean; lock?: PairLockDto } {
+    this.pruneExpiredLocks(nowMs);
+    const idx = this.pairLocks.findIndex((l) => l.id === lockId);
+    if (idx < 0) return { removed: false };
+    const [removed] = this.pairLocks.splice(idx, 1);
+    this.pushTape(
+      {
+        category: 'system',
+        symbol: removed.symbol === '*' ? undefined : removed.symbol,
+        market: removed.market === '*' ? undefined : removed.market,
+        summary: `Unlocked ${removed.symbol === '*' ? 'global lock' : `${removed.symbol} ${removed.market === 'spot' ? 'Spot' : 'Futures'}`}`,
+        detail: `Removed protection lock ${removed.id}`,
+      },
+      nowMs,
+    );
+    this.emit({ type: 'universe_reload', added: [], removed: [], retained: [] });
+    return { removed: true, lock: removed };
+  }
+
+  private findActiveLock(
+    symbol: string,
+    market: MarketKind,
+    side: 'long' | 'short',
+    nowMs = Date.now(),
+  ): PairLockDto | undefined {
+    this.pruneExpiredLocks(nowMs);
+    const norm = normalizeSymbol(symbol);
+    return this.pairLocks.find((l) => {
+      const symMatch = l.symbol === '*' || l.symbol === norm;
+      const mktMatch = l.market === '*' || l.market === market;
+      const sideMatch = l.side === '*' || l.side === side;
+      return symMatch && mktMatch && sideMatch;
+    });
+  }
+
+  public forceEntry(
+    req: ForceEntryRequest,
+    nowMs = Date.now(),
+  ):
+    | { ok: true; symbol: string; market: MarketKind; side: 'long' | 'short'; price: string; qty: string; order_type: 'market' | 'limit' }
+    | { ok: false; code: string; message: string } {
+    const symbol = normalizeSymbol(req.symbol);
+    const pair = this.pairs.get(makePairKey(symbol, req.market));
+    if (!pair) {
+      return { ok: false, code: 'NOT_FOUND', message: `Pair ${symbol} (${req.market}) is not in the active universe` };
+    }
+
+    if (req.market === 'spot' && req.side === 'short') {
+      return { ok: false, code: 'SPOT_SHORT_UNSUPPORTED', message: 'Spot markets only support Long (Buy) force-entry' };
+    }
+
+    const stake = Number(req.stake_usdt);
+    if (!Number.isFinite(stake) || stake <= 0) {
+      return { ok: false, code: 'INVALID_STAKE', message: 'Stake amount must be greater than 0 USDT' };
+    }
+
+    const activeLock = this.findActiveLock(symbol, req.market, req.side, nowMs);
+    if (activeLock) {
+      this.pushTape(
+        {
+          category: 'block',
+          symbol: pair.symbol,
+          market: pair.market,
+          summary: `Blocked force-entry on ${pair.symbol}: pair locked until ${new Date(activeLock.lock_until).toLocaleTimeString('en-GB', { hour12: false })}`,
+          detail: activeLock.reason,
+        },
+        nowMs,
+      );
+      return {
+        ok: false,
+        code: 'PAIR_LOCKED',
+        message: `${pair.symbol} is locked (${activeLock.reason}). Unlock it in Protections before forcing entry.`,
+      };
+    }
+
+    const maxOrder = Number(this.config.risk.max_order_notional_usdt);
+    if (stake > maxOrder) {
+      this.pushTape(
+        {
+          category: 'block',
+          symbol: pair.symbol,
+          market: pair.market,
+          summary: `Blocked force-entry ($${stake.toFixed(2)}): exceeds order cap ($${maxOrder.toFixed(0)})`,
+          detail: 'Enforced by BotRiskManager',
+        },
+        nowMs,
+      );
+      return {
+        ok: false,
+        code: 'RISK_CAP_EXCEEDED',
+        message: `Force-entry stake ($${stake.toFixed(2)}) exceeds max_order_notional_usdt ($${maxOrder.toFixed(0)})`,
+      };
+    }
+
+    const maxPos = Number(this.config.risk.max_position_notional_usdt);
+    const currentPosNotional = pair.position ? pair.position.qty * pair.lastPrice : 0;
+    if (currentPosNotional + stake > maxPos) {
+      return {
+        ok: false,
+        code: 'RISK_CAP_EXCEEDED',
+        message: `Resulting position ($${(currentPosNotional + stake).toFixed(0)}) exceeds max_position_notional_usdt ($${maxPos.toFixed(0)})`,
+      };
+    }
+
+    const orderType = req.order_type === 'limit' ? 'limit' : 'market';
+    const execPrice =
+      orderType === 'limit' && req.limit_price && Number.isFinite(req.limit_price) && req.limit_price > 0
+        ? req.limit_price
+        : pair.lastPrice;
+    const qty = stake / execPrice;
+    const cid = `force_${pair.symbol.toLowerCase()}_${++this.orderSeq}`;
+    const orderSide: 'buy' | 'sell' = req.side === 'long' ? 'buy' : 'sell';
+
+    if (orderType === 'limit') {
+      const ord: OpenOrderDto = {
+        order_id: `${8910000 + this.orderSeq}`,
+        client_order_id: cid,
+        cid_label: humanizeClientOrderId(cid),
+        side: orderSide,
+        price: execPrice.toFixed(pair.precision),
+        qty: qty.toFixed(pair.qtyPrecision),
+        status: 'open',
+        reduce_only: false,
+        created_at: new Date(nowMs).toISOString(),
+      };
+      pair.openOrders.unshift(ord);
+      this.pushTape(
+        {
+          category: 'system',
+          symbol: pair.symbol,
+          market: pair.market,
+          summary: `Force-entry limit ${orderSide.toUpperCase()} ${ord.qty} ${pair.symbol} @ ${ord.price}`,
+          detail: `CID ${cid} · Stake $${stake.toFixed(2)}`,
+        },
+        nowMs,
+      );
+      this.emit({ type: 'order_update', symbol: pair.symbol, market: pair.market, order: ord });
+      return {
+        ok: true,
+        symbol: pair.symbol,
+        market: pair.market,
+        side: req.side,
+        price: ord.price,
+        qty: ord.qty,
+        order_type: 'limit',
+      };
+    }
+
+    // Immediate market force-entry fill
+    const fee = stake * (pair.market === 'futures' ? 0.0004 : 0.001);
+    this.realizedPnlUsdt -= fee;
+
+    if (!pair.position) {
+      pair.position = { side: req.side, qty, entryPrice: execPrice };
+    } else if (pair.position.side === req.side) {
+      const totalQty = pair.position.qty + qty;
+      const weightedEntry =
+        (pair.position.entryPrice * pair.position.qty + execPrice * qty) / totalQty;
+      pair.position = { side: req.side, qty: totalQty, entryPrice: weightedEntry };
+    } else {
+      return {
+        ok: false,
+        code: 'OPPOSITE_POSITION_OPEN',
+        message: `Close existing ${pair.position.side} position on ${pair.symbol} before forcing a ${req.side} entry`,
+      };
+    }
+
+    const fill: FillRecordDto = {
+      id: `fl_${++this.fillSeq}`,
+      order_id: `${8910000 + this.orderSeq}`,
+      client_order_id: cid,
+      cid_label: humanizeClientOrderId(cid),
+      ts: new Date(nowMs).toISOString(),
+      symbol: pair.symbol,
+      market: pair.market,
+      strategy: 'force_entry',
+      side: orderSide,
+      price: execPrice.toFixed(pair.precision),
+      qty: qty.toFixed(pair.qtyPrecision),
+      notional_usdt: stake.toFixed(2),
+      fee_usdt: fee.toFixed(2),
+      realized_pnl_usdt: '0.00',
+    };
+    this.fills.unshift(fill);
+
+    this.pushTape(
+      {
+        category: 'fill',
+        symbol: pair.symbol,
+        market: pair.market,
+        summary: `Force-entry ${req.side.toUpperCase()} ${fill.qty} ${pair.symbol} @ ${fill.price}`,
+        detail: `CID ${cid} · Stake $${stake.toFixed(2)} (${pair.market === 'spot' ? 'Spot' : 'Futures'})`,
+      },
+      nowMs,
+    );
+    this.emit({ type: 'fill', trade: fill });
+    this.emit({
+      type: 'position_update',
+      symbol: pair.symbol,
+      market: pair.market,
+      position: {
+        side: pair.position.side,
+        qty: pair.position.qty.toFixed(pair.qtyPrecision),
+        entry_price: pair.position.entryPrice.toFixed(pair.precision),
+        unrealized_pnl: `${this.computePairUnrealized(pair) >= 0 ? '+' : ''}${this.computePairUnrealized(pair).toFixed(2)}`,
+      },
+    });
+
+    return {
+      ok: true,
+      symbol: pair.symbol,
+      market: pair.market,
+      side: req.side,
+      price: fill.price,
+      qty: fill.qty,
+      order_type: 'market',
+    };
+  }
+
+  public runBacktestForPair(req: BacktestRequest): BacktestResponse | null {
+    const pair = this.pairs.get(makePairKey(req.symbol, req.market));
+    if (!pair) return null;
+    const seed =
+      pair.symbol.split('').reduce((a, c) => a + c.charCodeAt(0), 0) * 19 +
+      (pair.market === 'futures' ? 7 : 3);
+    const series = buildBacktestSeries(
+      pair.candles,
+      req.lookback_bars,
+      this.config.candle_interval_secs,
+      Math.max(0.0032, pair.volatility * 2.4),
+      seed,
+    );
+    return runBacktest(
+      series,
+      req,
+      this.config.strategies,
+      this.getProtectionsConfig(),
+      this.config.candle_interval_secs,
+      pair.precision,
+      pair.qtyPrecision,
+    );
+  }
+
+  public runHyperoptForPair(req: HyperoptRequest): HyperoptResponse | null {
+    const pair = this.pairs.get(makePairKey(req.symbol, req.market));
+    if (!pair) return null;
+    const seed =
+      pair.symbol.split('').reduce((a, c) => a + c.charCodeAt(0), 0) * 19 +
+      (pair.market === 'futures' ? 7 : 3);
+    const series = buildBacktestSeries(
+      pair.candles,
+      req.lookback_bars,
+      this.config.candle_interval_secs,
+      Math.max(0.0032, pair.volatility * 2.4),
+      seed,
+    );
+    return runHyperopt(
+      series,
+      req,
+      this.config.strategies,
+      this.getProtectionsConfig(),
+      this.config.candle_interval_secs,
+      pair.precision,
+      pair.qtyPrecision,
+    );
+  }
+
   public getSnapshot(nowMs = Date.now()): SnapshotResponse {
     const { horizon, risk } = this.computeHorizonAndRisk();
     const universe = Array.from(this.pairs.values()).map((p) => this.buildUniverseItem(p, nowMs));
     return {
       session: {
         testnet: this.testnet,
+        dry_run: this.dryRun,
         trading_enabled: this.tradingEnabled,
         started_at: new Date(this.startedAt).toISOString(),
         next_scan_at:
@@ -677,6 +1053,7 @@ export class ExecutionDeskEngine {
       },
       horizon,
       risk,
+      protections: this.getProtections(nowMs),
       universe,
       tape: this.tape.slice(0, 100),
     };
@@ -819,6 +1196,15 @@ export class ExecutionDeskEngine {
         ...p,
         symbol: normalizeSymbol(p.symbol),
       })),
+      scanner: {
+        ...nextConfig.scanner,
+        pair_blacklist: (nextConfig.scanner.pair_blacklist ?? this.config.scanner.pair_blacklist ?? [])
+          .map((s) => normalizeSymbol(s))
+          .filter(Boolean),
+      },
+      protections: nextConfig.protections
+        ? structuredClone(nextConfig.protections)
+        : structuredClone(this.getProtectionsConfig()),
     };
     const errors = validateBotConfig(normalized);
     if (errors.length > 0) {
@@ -1083,8 +1469,18 @@ export class ExecutionDeskEngine {
     const removed: string[] = [];
     const retained: string[] = [];
 
-    this.scannerCursor = (this.scannerCursor + 1) % DYNAMIC_CANDIDATES.length;
-    const candidate = DYNAMIC_CANDIDATES[this.scannerCursor];
+    const blacklist = new Set(
+      (this.config.scanner.pair_blacklist ?? []).map((s) => normalizeSymbol(s)),
+    );
+    let candidate = DYNAMIC_CANDIDATES[this.scannerCursor];
+    for (let step = 0; step < DYNAMIC_CANDIDATES.length; step++) {
+      this.scannerCursor = (this.scannerCursor + 1) % DYNAMIC_CANDIDATES.length;
+      const next = DYNAMIC_CANDIDATES[this.scannerCursor];
+      if (!blacklist.has(normalizeSymbol(next.symbol))) {
+        candidate = next;
+        break;
+      }
+    }
     const candidateKey = makePairKey(candidate.symbol, candidate.market);
 
     for (const [key, pair] of Array.from(this.pairs.entries())) {

@@ -1,8 +1,15 @@
 import type {
+  BacktestRequest,
+  BacktestResponse,
   CandlesResponse,
   ConfigResponse,
+  ForceEntryRequest,
   HistoryResponse,
+  HyperoptRequest,
+  HyperoptResponse,
   MarketKind,
+  PairLockDto,
+  ProtectionsSnapshotDto,
   SanitizedBotConfig,
   SnapshotResponse,
 } from './types';
@@ -133,4 +140,54 @@ export function triggerScan(): Promise<{
   retained?: string[];
 }> {
   return requestJson('/api/control/scan', { method: 'POST' });
+}
+
+export function forceEntry(payload: ForceEntryRequest): Promise<{
+  accepted: boolean;
+  symbol: string;
+  market: MarketKind;
+  side: 'long' | 'short';
+  price: string;
+  qty: string;
+  order_type: 'market' | 'limit';
+}> {
+  return requestJson('/api/control/force-entry', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function lockPair(payload: {
+  symbol: string;
+  market: MarketKind | '*';
+  side?: 'long' | 'short' | '*';
+  duration_mins: number;
+  reason?: string;
+}): Promise<{ lock: PairLockDto; protections: ProtectionsSnapshotDto }> {
+  return requestJson('/api/protections/lock', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function unlockPair(
+  lockId: string,
+): Promise<{ removed: boolean; protections: ProtectionsSnapshotDto }> {
+  return requestJson(`/api/protections/lock/${encodeURIComponent(lockId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function runBacktestApi(payload: BacktestRequest): Promise<BacktestResponse> {
+  return requestJson<BacktestResponse>('/api/backtest', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function runHyperoptApi(payload: HyperoptRequest): Promise<HyperoptResponse> {
+  return requestJson<HyperoptResponse>('/api/hyperopt', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
