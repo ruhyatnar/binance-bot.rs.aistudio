@@ -1,0 +1,315 @@
+export type MarketKind = 'spot' | 'futures';
+export type StrategyName = 'trend_momentum' | 'grid' | 'smart_dca';
+export type PairSource = 'static' | 'scanner' | 'retained';
+export type OrderStatus = 'open' | 'open_in_flight' | 'cancel_in_flight';
+export type TapeCategory = 'fill' | 'block' | 'system';
+
+export interface PairEntry {
+  symbol: string;
+  market: MarketKind;
+  strategies: StrategyName[];
+}
+
+export interface ScannerConfig {
+  enabled: boolean;
+  interval_secs: number;
+  min_quote_volume_usdt: string;
+  min_abs_price_change_pct: string;
+  max_dynamic_pairs: number;
+  markets: MarketKind[];
+  dynamic_strategies: StrategyName[];
+}
+
+export interface RiskConfig {
+  max_order_notional_usdt: string;
+  max_position_notional_usdt: string;
+  max_open_positions: number;
+  max_daily_drawdown_pct: string;
+  futures_leverage: number;
+  futures_isolated: boolean;
+}
+
+export interface StrategyParamsConfig {
+  trend_fast_ema: number;
+  trend_slow_ema: number;
+  trend_rsi_period: number;
+  grid_spacing_pct: string;
+  grid_levels: number;
+  dca_step_pct: string;
+  dca_take_profit_pct: string;
+  dca_cooldown_secs: number;
+  dca_max_steps: number;
+}
+
+export interface SanitizedBotConfig {
+  candle_interval_secs: number;
+  static_pairs: PairEntry[];
+  scanner: ScannerConfig;
+  risk: RiskConfig;
+  strategies: StrategyParamsConfig;
+}
+
+export interface CredentialsStatus {
+  spot_auth_mode: string;
+  futures_auth_mode: string;
+  key_configured: boolean;
+  futures_key_configured: boolean;
+  testnet: boolean;
+}
+
+export interface ConfigResponse {
+  config: SanitizedBotConfig;
+  credentials_status: CredentialsStatus;
+}
+
+export interface ConnectionStatus {
+  spot_ws: 'ok' | 'reconnecting' | 'disconnected';
+  futures_ws: 'ok' | 'reconnecting' | 'disconnected';
+  futures_one_way_mode: 'verified' | 'unverified' | 'hedge_blocked';
+}
+
+export interface SessionDto {
+  testnet: boolean;
+  trading_enabled: boolean;
+  started_at: string;
+  next_scan_at: string | null;
+  connections: ConnectionStatus;
+}
+
+export interface HorizonDto {
+  net_equity_usdt: string;
+  session_pnl_usdt: string;
+  session_pnl_pct: string;
+  daily_drawdown_pct: string;
+  max_daily_drawdown_pct: string;
+  drawdown_breached: boolean;
+}
+
+export interface RiskSnapshotDto {
+  max_order_notional_usdt: string;
+  position_notional_used_usdt: string;
+  max_position_notional_usdt: string;
+  open_positions_count: number;
+  max_open_positions: number;
+  futures_leverage: number;
+  futures_isolated: boolean;
+}
+
+export interface PositionDto {
+  side: 'long' | 'short';
+  qty: string;
+  entry_price: string;
+  unrealized_pnl: string;
+}
+
+export interface OpenOrderDto {
+  order_id: string;
+  client_order_id: string;
+  cid_label: string;
+  side: 'buy' | 'sell';
+  price: string;
+  qty: string;
+  status: OrderStatus;
+  reduce_only: boolean;
+  created_at: string;
+}
+
+export interface StrategyTelemetryDto {
+  summary: string;
+  fast_ema?: number | null;
+  slow_ema?: number | null;
+  rsi?: number | null;
+  dca_step?: number;
+  dca_max_steps?: number;
+  dca_cooldown_remaining_secs?: number;
+}
+
+export interface UniverseItemDto {
+  symbol: string;
+  market: MarketKind;
+  source: PairSource;
+  strategies: StrategyName[];
+  last_price: string;
+  price_change_24h_pct: string;
+  position: PositionDto | null;
+  strategy_telemetry: StrategyTelemetryDto;
+  open_orders: OpenOrderDto[];
+}
+
+export interface TapeEventDto {
+  id: string;
+  ts: string;
+  category: TapeCategory;
+  symbol?: string;
+  market?: MarketKind;
+  summary: string;
+  detail?: string;
+}
+
+export interface SnapshotResponse {
+  session: SessionDto;
+  horizon: HorizonDto;
+  risk: RiskSnapshotDto;
+  universe: UniverseItemDto[];
+  tape: TapeEventDto[];
+}
+
+export interface CandleBarDto {
+  time: number;
+  open: string;
+  high: string;
+  low: string;
+  close: string;
+  volume: string;
+}
+
+export interface LinePointDto {
+  time: number;
+  value: number;
+}
+
+export interface GridLevelDto {
+  price: number;
+  side: 'buy' | 'sell';
+  active: boolean;
+}
+
+export interface TrendOverlayDto {
+  fast_ema: LinePointDto[];
+  slow_ema: LinePointDto[];
+  rsi: number | null;
+}
+
+export interface GridOverlayDto {
+  levels: GridLevelDto[];
+}
+
+export interface SmartDcaOverlayDto {
+  avg_entry: number | null;
+  next_dip_price: number | null;
+  take_profit_price: number | null;
+  step: number;
+  max_steps: number;
+  cooldown_remaining_secs: number;
+}
+
+export interface CandleOverlaysDto {
+  trend_momentum?: TrendOverlayDto;
+  grid?: GridOverlayDto;
+  smart_dca?: SmartDcaOverlayDto;
+}
+
+export interface CandlesResponse {
+  symbol: string;
+  market: MarketKind;
+  interval_secs: number;
+  candles: CandleBarDto[];
+  overlays: CandleOverlaysDto;
+}
+
+export interface TearSheetDto {
+  total_trades: number;
+  win_rate: number;
+  profit_factor: number;
+  sharpe_ratio: number;
+  sortino_ratio: number;
+  max_drawdown_pct: number;
+  realized_pnl_usdt: string;
+}
+
+export interface FillRecordDto {
+  id: string;
+  order_id: string;
+  client_order_id: string;
+  cid_label: string;
+  ts: string;
+  symbol: string;
+  market: MarketKind;
+  strategy: StrategyName | 'manual_close';
+  side: 'buy' | 'sell';
+  price: string;
+  qty: string;
+  notional_usdt: string;
+  fee_usdt: string;
+  realized_pnl_usdt: string;
+}
+
+export interface HistoryResponse {
+  tear_sheet: TearSheetDto;
+  fills: FillRecordDto[];
+}
+
+export interface ApiErrorEnvelope {
+  error: {
+    code: string;
+    message: string;
+    details?: Record<string, unknown>;
+  };
+}
+
+export type WsEvent =
+  | {
+      type: 'tick_batch';
+      ticks: Array<{
+        symbol: string;
+        market: MarketKind;
+        last_price: string;
+        unrealized_pnl: string;
+        ts: string;
+      }>;
+      horizon?: HorizonDto;
+      risk?: RiskSnapshotDto;
+    }
+  | {
+      type: 'candle_update';
+      symbol: string;
+      market: MarketKind;
+      candle: CandleBarDto;
+      fast_ema: number | null;
+      slow_ema: number | null;
+      rsi: number | null;
+    }
+  | {
+      type: 'order_update';
+      symbol: string;
+      market: MarketKind;
+      order: OpenOrderDto | null;
+      removed_order_id?: string;
+    }
+  | {
+      type: 'fill';
+      trade: FillRecordDto;
+    }
+  | {
+      type: 'position_update';
+      symbol: string;
+      market: MarketKind;
+      position: PositionDto | null;
+    }
+  | {
+      type: 'risk_block';
+      symbol: string;
+      market: MarketKind;
+      reason: string;
+      ts: string;
+    }
+  | {
+      type: 'universe_reload';
+      added: string[];
+      removed: string[];
+      retained: string[];
+    }
+  | {
+      type: 'connection_status';
+      spot_ws: ConnectionStatus['spot_ws'];
+      futures_ws: ConnectionStatus['futures_ws'];
+      futures_one_way_mode: ConnectionStatus['futures_one_way_mode'];
+    }
+  | {
+      type: 'trading_state_changed';
+      enabled: boolean;
+    }
+  | {
+      type: 'resync_required';
+      reason: string;
+    };

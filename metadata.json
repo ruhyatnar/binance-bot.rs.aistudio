@@ -1,0 +1,5 @@
+{
+  "name": "Binance Bot Execution Desk",
+  "description": "Single-operator Axum + Svelte 5 execution desk and risk ledger for binance-bot.rs with interactive lightweight-charts candlesticks, live WebSocket telemetry, history tear sheet, and configuration editor.",
+  "requestFramePermissions": []
+}

@@ -6,4 +6,5 @@ pub mod scanner;
 pub mod setup;
 pub mod strategy;
 pub mod supervisor;
+pub mod web;
 pub mod ws_market_stream;

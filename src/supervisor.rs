@@ -70,6 +70,16 @@ pub struct UniverseSupervisor;
 
 impl UniverseSupervisor {
     pub async fn run(config: BotConfig) -> Result<()> {
+        Self::run_with_web(config, None).await
+    }
+
+    pub async fn run_with_web(
+        mut config: BotConfig,
+        mut web_ctx: Option<(
+            crate::web::state::WebBridge,
+            tokio::sync::mpsc::Receiver<crate::web::state::ControlCommand>,
+        )>,
+    ) -> Result<()> {
         let scanner = BinanceScanner::new(config.testnet)?;
         let mut open_positions: Vec<PairEntry> = Vec::new();
         let mut universe = match scanner.scan_universe(&config, &open_positions).await {
@@ -281,6 +291,7 @@ impl UniverseSupervisor {
             enum LoopAction {
                 Shutdown,
                 Reload(Vec<PairEntry>),
+                ReloadConfig(Box<BotConfig>),
             }
 
             let action = loop {
@@ -288,6 +299,47 @@ impl UniverseSupervisor {
                     _ = tokio::signal::ctrl_c() => {
                         info!("received Ctrl-C, shutting down gracefully...");
                         break LoopAction::Shutdown;
+                    }
+                    Some(cmd) = async {
+                        match web_ctx.as_mut() {
+                            Some((_, rx)) => rx.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        match cmd {
+                            crate::web::state::ControlCommand::SetTradingState(enabled) => {
+                                system.trading_state(if enabled {
+                                    TradingState::Enabled
+                                } else {
+                                    TradingState::Disabled
+                                });
+                            }
+                            crate::web::state::ControlCommand::CancelOrders { .. } => {
+                                system.cancel_orders(InstrumentFilter::None);
+                            }
+                            crate::web::state::ControlCommand::ClosePosition { .. } => {
+                                system.close_positions(InstrumentFilter::None);
+                            }
+                            crate::web::state::ControlCommand::TriggerScan => {
+                                let live_open_entries: Vec<PairEntry> = {
+                                    let guard = live_open_positions.lock().unwrap();
+                                    universe
+                                        .iter()
+                                        .filter(|p| guard.contains(&(p.symbol.to_uppercase(), p.market)))
+                                        .cloned()
+                                        .collect()
+                                };
+                                if let Ok(next_universe) = scanner.scan_universe(&config, &live_open_entries).await
+                                    && !next_universe.is_empty()
+                                    && universe_keys(&next_universe) != universe_keys(&universe)
+                                {
+                                    break LoopAction::Reload(next_universe);
+                                }
+                            }
+                            crate::web::state::ControlCommand::ReloadConfig(new_cfg) => {
+                                break LoopAction::ReloadConfig(new_cfg);
+                            }
+                        }
                     }
                     _ = scan_interval.tick(), if config.scanner.enabled => {
                         let live_open_entries: Vec<PairEntry> = {
@@ -341,6 +393,10 @@ impl UniverseSupervisor {
                         tokio::time::sleep(Duration::from_millis(500)).await;
                     }
                 }
+                LoopAction::ReloadConfig(_) => {
+                    system.cancel_orders(InstrumentFilter::None);
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
             }
 
             let (engine_final, _audit) = system.shutdown().await?;
@@ -355,6 +411,12 @@ impl UniverseSupervisor {
                     carried_positions = extract_carried_positions(&engine_final.state);
                     open_positions = extract_open_position_pairs(&engine_final, &universe);
                     universe = merge_universe(&config.static_pairs, &open_positions, &next_universe);
+                }
+                LoopAction::ReloadConfig(new_cfg) => {
+                    carried_positions = extract_carried_positions(&engine_final.state);
+                    open_positions = extract_open_position_pairs(&engine_final, &universe);
+                    config = *new_cfg;
+                    universe = merge_universe(&config.static_pairs, &open_positions, &[]);
                 }
             }
         }
@@ -488,6 +550,7 @@ mod tests {
             },
             candle_interval_secs: 60,
             strategies: Default::default(),
+            web: Default::default(),
         };
         let fut = build_futures_execution_config(&cfg, vec!["BTCUSDT".into()]);
         assert_eq!(fut.api_key, "fut-hmac-key");

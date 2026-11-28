@@ -1,0 +1,199 @@
+@import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root,
+[data-theme="light"] {
+  --bg-canvas: #eceff3;
+  --bg-ledger: #f8fafc;
+  --bg-well: #e1e6ed;
+  --ink-primary: #131c26;
+  --ink-muted: #536273;
+  --border-hairline: #cfd8e3;
+  --accent-cobalt: #1a56a8;
+  --accent-cobalt-hover: #15468a;
+  --semantic-pine: #146c43;
+  --semantic-carmine: #b42318;
+  --semantic-ochre: #9a5b06;
+  --flash-up: rgba(20, 108, 67, 0.14);
+  --flash-down: rgba(180, 35, 24, 0.14);
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+[data-theme="dark"] {
+  --bg-canvas: #111822;
+  --bg-ledger: #182230;
+  --bg-well: #202c3d;
+  --ink-primary: #e6edf5;
+  --ink-muted: #8fa1b5;
+  --border-hairline: #2a384c;
+  --accent-cobalt: #4c8df6;
+  --accent-cobalt-hover: #3b7be3;
+  --semantic-pine: #2fa37c;
+  --semantic-carmine: #e5534b;
+  --semantic-ochre: #d99b38;
+  --flash-up: rgba(47, 163, 124, 0.18);
+  --flash-down: rgba(229, 83, 75, 0.18);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+[data-theme="dark"] body {
+  letter-spacing: 0.008em;
+}
+
+.num {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.ledger-panel {
+  background-color: var(--bg-ledger);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+}
+
+.ledger-well {
+  background-color: var(--bg-well);
+  border-radius: 4px;
+}
+
+.ledger-divider {
+  border-color: var(--border-hairline);
+}
+
+.btn-ledger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-ledger);
+  color: var(--ink-primary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.btn-ledger:hover:not(:disabled) {
+  background-color: var(--bg-well);
+}
+
+.btn-ledger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background-color: var(--accent-cobalt);
+  border-color: var(--accent-cobalt);
+  color: #ffffff;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-cobalt-hover);
+  border-color: var(--accent-cobalt-hover);
+}
+
+.btn-danger {
+  border-color: var(--semantic-carmine);
+  color: var(--semantic-carmine);
+  background-color: transparent;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background-color: var(--flash-down);
+}
+
+.btn-danger-solid {
+  background-color: var(--semantic-carmine);
+  border-color: var(--semantic-carmine);
+  color: #ffffff;
+}
+
+.btn-danger-solid:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.input-ledger {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-ledger);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+}
+
+.input-ledger:focus-visible,
+.btn-ledger:focus-visible,
+button:focus-visible,
+a:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent-cobalt);
+  outline-offset: 1px;
+}
+
+@keyframes tickPulseUp {
+  0% {
+    background-color: var(--flash-up);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes tickPulseDown {
+  0% {
+    background-color: var(--flash-down);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.pulse-up {
+  animation: tickPulseUp 220ms ease-out;
+}
+
+.pulse-down {
+  animation: tickPulseDown 220ms ease-out;
+}
+
+.drawer-shell {
+  transition: opacity 180ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

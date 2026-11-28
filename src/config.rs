@@ -71,6 +71,24 @@ impl Default for StrategyParamsConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebConfig {
+    pub enabled: bool,
+    pub listen_addr: String,
+    pub auth_token_env: Option<String>,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen_addr: "127.0.0.1:8080".to_string(),
+            auth_token_env: Some("WEB_AUTH_TOKEN".to_string()),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotConfig {
@@ -96,6 +114,8 @@ pub struct BotConfig {
     pub candle_interval_secs: u64,
     #[serde(default)]
     pub strategies: StrategyParamsConfig,
+    #[serde(default)]
+    pub web: WebConfig,
 }
 
 impl std::fmt::Debug for BotConfig {
@@ -122,6 +142,7 @@ impl std::fmt::Debug for BotConfig {
             .field("risk", &self.risk)
             .field("candle_interval_secs", &self.candle_interval_secs)
             .field("strategies", &self.strategies)
+            .field("web", &self.web)
             .finish()
     }
 }
